@@ -120,8 +120,7 @@ def group_params(group_id: str) -> list[R]:
 
 def param_step(reg: R) -> float | None:
     """Step of a numeric parameter's value; None for a choice."""
-    # ponytail: no installer parameter is refrigerant-scaled (R.temp); one that is needs the
-    # coordinator's temperature scale here
+    # Never refrigerant-scaled: HHI v2.2 §5 gives every P/L parameter ×1 for R290 too
     return None if reg.options is not None else reg.scale
 
 

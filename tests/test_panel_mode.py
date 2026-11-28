@@ -179,16 +179,40 @@ async def test_unsupported_register_is_learnt_through_pairs(hass, panel):
     assert not any(start <= 0x0105 < start + count for start, count in panel.reads)
 
 
+async def test_rejected_single_register_without_read_neighbours_is_learnt(hass, panel):
+    await _setup(hass)
+    coordinator = _coordinator(hass)
+    coordinator._raw[0x0177] = 2
+    del panel.registers[0x0105]
+    assert await coordinator.async_read_registers([0x0105]) == {}
+    # Both pairs rejected, the upper neighbour answers with its far side: 0x0105 is missing
+    assert panel.reads[:3] == [(0x0105, 2), (0x0104, 2), (0x0106, 2)] and len(panel.reads) <= 4
+    assert coordinator._unsupported == {0x0105}
+    panel.reads.clear()
+    await coordinator.async_read_registers([0x0105])
+    assert panel.reads == []
+
+
+async def test_missing_neighbour_is_bypassed_through_the_other_one(hass, panel):
+    await _setup(hass)
+    coordinator = _coordinator(hass)
+    coordinator._raw[0x0177] = 2
+    del panel.registers[0x0106]
+    assert await coordinator.async_read_registers([0x0105]) == {0x0105: panel.registers[0x0105]}
+    assert panel.reads == [(0x0105, 2), (0x0104, 2)] and not coordinator._unsupported
+
+
 async def test_p119_is_read_first_and_scales_temperatures(hass, panel):
     panel.registers[0x0177] = 3                # R290: temperatures in tenths
     panel.registers[0x004F] = 355
     await _setup(hass)
     coordinator = _coordinator(hass)
-    # No installer parameter is a temperature register (yet); water inlet T6 is
-    await coordinator.async_read_registers([0x004F, 0x0050])
+    # Water inlet T6 is a temperature register; installer parameters in °C (P15) never are
+    await coordinator.async_read_registers([0x004F, 0x0050, 0x010F, 0x0110])
     assert any(start <= 0x0177 < start + count for start, count in panel.reads[:1])
     assert coordinator.temperature_scale == 0.1
     assert coordinator.data[0x004F] == 35.5
+    assert coordinator.data[0x010F] == panel.registers[0x010F]
 
 
 async def test_wrong_length_and_firmware_errors(hass, panel):
@@ -263,6 +287,19 @@ async def test_write_sent_without_reply_is_logged_then_an_error(hass, panel):
         await coordinator.async_write_param(P99, old + 1, expected=old)
     await hass.async_block_till_done()
     assert [(e.data["old"], e.data["new"]) for e in events] == [(old, old + 1), (old, None)]
+
+
+async def test_malformed_write_answer_is_an_unconfirmed_write(hass, panel, caplog):
+    await _setup(hass)
+    coordinator = _coordinator(hass)
+    events = async_capture_events(hass, EVENT_PARAMETER_WRITTEN)
+    old = panel.registers[P99.addr]
+    panel.write_answer = {"echo": True}        # no "after"
+    with pytest.raises(HomeAssistantError, match="without a confirmation; the heat pump now holds unknown"):
+        await coordinator.async_write_param(P99, old + 1, expected=old)
+    await hass.async_block_till_done()
+    assert "Unexpected answer" in caplog.text and "'echo': True" in caplog.text
+    assert [(e.data["old"], e.data["new"]) for e in events] == [(None, None)]
 
 
 async def test_write_mismatch_and_busy_send_nothing_more(hass, panel):
@@ -359,14 +396,27 @@ async def test_config_flow_adds_a_panel_entry(hass, panel):
     )
     assert result["type"] == "create_entry"
     entry = result["result"]
-    assert entry.version == 2
+    assert entry.version == 2 and entry.unique_id == PREFIX
     assert entry.data == {"transport": "panel", "prefix": PREFIX, "pin": PIN}
 
 
-async def test_tcp_entry_stays_version_1(hass, fake_client):
+async def test_panel_is_added_once_and_an_old_entry_gets_its_unique_id(hass, panel):
+    entry = await _setup(hass)                 # like the live entry: no unique id yet
+    assert entry.unique_id == PREFIX
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"transport": "panel"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"prefix": PREFIX, "pin": PIN}
+    )
+    assert result["type"] == "abort" and result["reason"] == "already_configured"
+
+
+async def test_tcp_entry_is_version_2(hass, fake_client):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"host": "192.0.2.1", "port": 502, "slave": 1, "scan_interval": 600}
     )
     assert result["type"] == "create_entry"
-    assert result["result"].version == 1 and "transport" not in result["result"].data
+    entry = result["result"]
+    assert (entry.version, entry.minor_version) == (2, 3) and "transport" not in entry.data
+    assert entry.unique_id == "192.0.2.1:502:1"

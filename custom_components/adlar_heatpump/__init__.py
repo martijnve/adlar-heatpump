@@ -26,7 +26,7 @@ from .const import (
     DEVICE_NAME,
     DOMAIN,
 )
-from .coordinator import AdlarCoordinator, PanelTransport, panel_mode
+from .coordinator import AdlarCoordinator, PanelTransport, entry_unique_id, panel_mode
 from .panel import async_remove_panel, async_setup_panel
 from .registers import (
     HIDDEN,
@@ -55,6 +55,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Before the first refresh: the panel also shows a heat pump that can't be reached, and
     # it stays through reloads (removed with the last entry)
     await async_setup_panel(hass)
+    if entry.unique_id is None:
+        # Entries of 1.7.0 and before have none; a duplicate of another entry keeps none
+        unique_id = entry_unique_id(entry.data)
+        if not any(e.unique_id == unique_id for e in hass.config_entries.async_entries(DOMAIN)):
+            hass.config_entries.async_update_entry(entry, unique_id=unique_id)
     if panel_mode(entry):
         # No polls and no entities: only the parameter panel reads and writes
         coordinator = AdlarCoordinator(
@@ -125,7 +130,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     1.2 → 1.3: the editable choice is gone; such a parameter becomes read-only.
 
-    TCP entries stay version 1; version 2 is a panel entry, which needs no migration.
+    1.3 → 2.3: unchanged; version 2 keeps panel entries out of adlar 1.6, which then can't
+    load a TCP entry either. Panel entries were 2.3 from the start.
     """
     if entry.version > 2:
         return False
@@ -156,6 +162,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, CONF_PARAMS: params}, minor_version=3
         )
+    hass.config_entries.async_update_entry(entry, version=2)
     return True
 
 

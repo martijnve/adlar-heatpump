@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -328,6 +329,38 @@ async def test_new_setup_has_no_parameter_sensors(hass, fake_client):
     assert entry.options[CONF_PARAMS] == {} and entry.minor_version == 3
     registry = er.async_get(hass)
     assert not registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_011E")
+
+
+async def test_tcp_entry_migrates_to_version_2_once(hass, fake_client, monkeypatch):
+    import custom_components.adlar_heatpump as integration
+
+    entry = await _setup(hass, _params(reg_010b="read_only"))   # version 1.2
+    assert (entry.version, entry.minor_version) == (2, 3)
+    assert entry.options[CONF_PARAMS] == {"010B": "read_only"}
+    migrate = AsyncMock(return_value=True)
+    monkeypatch.setattr(integration, "async_migrate_entry", migrate)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    migrate.assert_not_called()
+
+
+async def test_tcp_gateway_is_added_once_and_old_entries_get_a_unique_id(hass, fake_client):
+    entry = await _setup(hass)
+    assert entry.unique_id == "192.0.2.1:502:1"
+    # A duplicate added by an earlier version keeps none
+    twin = MockConfigEntry(
+        domain=DOMAIN, entry_id="01TWIN", version=2, minor_version=3,
+        data={"host": "192.0.2.1", "port": 502, "slave": 1, "scan_interval": 60},
+    )
+    twin.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(twin.entry_id)
+    await hass.async_block_till_done()
+    assert twin.unique_id is None
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"host": "192.0.2.1", "port": 502, "slave": 1, "scan_interval": 600}
+    )
+    assert result["type"] == "abort" and result["reason"] == "already_configured"
 
 
 def test_recommended_params():

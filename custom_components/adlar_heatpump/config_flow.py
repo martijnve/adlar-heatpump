@@ -36,6 +36,7 @@ from .coordinator import (
     ModbusUnavailable,
     PanelRefused,
     PanelTransport,
+    entry_unique_id,
     panel_mode,
 )
 
@@ -56,7 +57,7 @@ async def _check_pin(hass: HomeAssistant, prefix: str, pin: str) -> str | None:
 class AdlarConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Adlar Heatpump."""
 
-    # 2: a panel entry, which adlar 1.6 must refuse; TCP entries stay version 1
+    # 2: panel entries, which adlar 1.6 must refuse; TCP entries migrate to it unchanged
     VERSION = 2
     # 1.2: per-parameter choices (CONF_PARAMS) replace the expert mode switch
     # 1.3: parameters are hidden or read-only sensors, never writable entities
@@ -70,6 +71,9 @@ class AdlarConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None and CONF_HOST not in user_input:
             errors[CONF_HOST] = "host_required"
         elif user_input is not None:
+            await self.async_set_unique_id(entry_unique_id(user_input))
+            self._abort_if_unique_id_configured()
+
             def _check():
                 # Lazy import here too
                 from pymodbus.client import ModbusTcpClient
@@ -88,8 +92,6 @@ class AdlarConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
 
             if not errors:
-                # Created with the flow's VERSION: a TCP entry is version 1
-                self.VERSION = 1
                 data = {k: v for k, v in user_input.items() if k != CONF_TRANSPORT}
                 return self.async_create_entry(
                     title=f"Adlar Heatpump ({user_input[CONF_HOST]})",
@@ -123,6 +125,8 @@ class AdlarConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Through the thermostat panel: its action prefix and the write PIN."""
         errors = {}
         if user_input is not None:
+            await self.async_set_unique_id(user_input[CONF_PREFIX])
+            self._abort_if_unique_id_configured()
             error = await _check_pin(self.hass, user_input[CONF_PREFIX], user_input[CONF_PIN])
             if error is None:
                 return self.async_create_entry(

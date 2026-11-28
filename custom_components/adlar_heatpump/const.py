@@ -24,9 +24,8 @@ CONF_EXPERT_MODE = "expert_mode"
 
 DEVICE_NAME = "Adlar Aurora II Heatpump"
 
-# How the entry reaches the heat pump: Modbus TCP (version 1 entries), or the thermostat
-# panel's ESPHome actions (version 2 entries: no polling and no entities, the parameter
-# panel only)
+# How the entry reaches the heat pump: Modbus TCP, or the thermostat panel's ESPHome
+# actions (no polling and no entities, the parameter panel only)
 CONF_TRANSPORT = "transport"
 TRANSPORT_TCP = "tcp"
 TRANSPORT_PANEL = "panel"

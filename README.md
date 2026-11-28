@@ -67,6 +67,8 @@ Copy the `custom_components/adlar_heatpump/` folder into your HA `config/custom_
 
 The polling intervals can be changed later under **Configure**; the installer parameters have their own page, **Heat pump parameters** in the sidebar.
 
+Each gateway (IP address, port and slave ID) and each thermostat panel (action prefix) can be added only once. A Modbus TCP entry is upgraded at its first start on 1.7.1; adlar 1.6 and earlier can't load it after that.
+
 ### Through an ESPHome thermostat panel (transport "panel")
 
 When an ESPHome device is already the Modbus master of the heat pump, a second master on the same bus mixes up replies. Choose transport **panel** instead. The integration then reads and writes installer parameters through that device's ESPHome actions: `<prefix>_read_parameters`, `<prefix>_write_parameter` and `<prefix>_check_pin`, all with responses. The device does the Modbus traffic on its own queue.

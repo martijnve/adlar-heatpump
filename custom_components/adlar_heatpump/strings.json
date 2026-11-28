@@ -43,7 +43,8 @@
       "locked": "The panel locks writes for 15 minutes after 5 wrong PINs. Try again later."
     },
     "abort": {
-      "reauth_successful": "The new PIN is stored."
+      "reauth_successful": "The new PIN is stored.",
+      "already_configured": "This gateway or thermostat panel is already set up."
     }
   },
   "options": {

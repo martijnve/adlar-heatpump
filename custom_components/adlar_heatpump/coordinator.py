@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import (
     HomeAssistantError,
@@ -20,7 +21,16 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_TRANSPORT, DOMAIN, EVENT_PARAMETER_WRITTEN, TRANSPORT_PANEL
+from .const import (
+    CONF_PREFIX,
+    CONF_SLAVE,
+    CONF_TRANSPORT,
+    DEFAULT_PORT,
+    DEFAULT_SLAVE,
+    DOMAIN,
+    EVENT_PARAMETER_WRITTEN,
+    TRANSPORT_PANEL,
+)
 from .param_info import param_step
 from .registers import (
     AC_CURRENT_REGISTER,
@@ -130,6 +140,13 @@ class PanelRefused(Exception):
 def panel_mode(entry: ConfigEntry) -> bool:
     """Whether the entry reaches the heat pump through the thermostat panel."""
     return entry.data.get(CONF_TRANSPORT) == TRANSPORT_PANEL
+
+
+def entry_unique_id(data) -> str:
+    """What an entry talks to: the panel's action prefix, or host:port:slave of the gateway."""
+    if data.get(CONF_TRANSPORT) == TRANSPORT_PANEL:
+        return data[CONF_PREFIX]
+    return f"{data[CONF_HOST]}:{data.get(CONF_PORT, DEFAULT_PORT)}:{data.get(CONF_SLAVE, DEFAULT_SLAVE)}"
 
 
 class PanelTransport:
@@ -327,7 +344,8 @@ class AdlarCoordinator(DataUpdateCoordinator):
         """Read start..start+count-1 through the panel, never asking for a reserved count.
 
         Such a read is widened by a known neighbour and the extra word dropped; without one
-        a block is split in two halves.
+        a block is split in two halves. A rejected single register costs at most two more
+        pairs, after which the rejection names it when it is the one the controller lacks.
         """
         if count not in RESERVED_COUNTS:
             values = await self.panel.read(start, count)
@@ -347,10 +365,25 @@ class AdlarCoordinator(DataUpdateCoordinator):
         try:
             values = await self._panel_read(min(start, neighbour), count + 1)
         except ModbusRejected as err:
-            if self.reads[neighbour]:
+            # A block is retried address by address; a neighbour read before points at start
+            if count > 1 or self.reads[neighbour]:
                 raise
-            # ponytail: the neighbour may be the register the controller lacks, so nothing is
-            # learnt as unsupported; it is once the neighbour has been read on its own pair
+            # Neither was read before: try the other neighbour, then the first one with its
+            # far side; when that pair answers, start is the rejected register
+            for other in neighbours[1:]:
+                try:
+                    values = await self._panel_read(min(start, other), 2)
+                except ModbusRejected:
+                    continue
+                return values[1:] if other < start else values[:-1]
+            far = 2 * neighbour - start
+            if far in known:
+                try:
+                    await self._panel_read(min(neighbour, far), 2)
+                except ModbusRejected:
+                    pass
+                else:
+                    raise err
             raise ModbusRejected(None, f"{err} (read with 0x{neighbour:04X})") from err
         return values[1:] if neighbour < start else values[:-1]
 
@@ -573,8 +606,14 @@ class AdlarCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(f"{reg.name} not written: {message}") from err
         except (ModbusUnavailable, ModbusRejected) as err:
             raise HomeAssistantError(f"Writing {reg.name} failed: {err}") from err
-        after = answer["after"] if answer["after"] >= 0 else None
-        return answer["before"], after, bool(answer["echo"])
+        try:
+            before, after, echo = answer["before"], answer["after"], bool(answer["echo"])
+            after = after if after >= 0 else None
+        except (KeyError, TypeError):
+            # The write may have gone out: logged and reported like one without an answer
+            _LOGGER.warning("Unexpected answer of the panel to writing %s: %s", reg.name, answer)
+            return None, None, False
+        return before, after, echo
 
     def _write_param(self, address: int, raw: int) -> tuple[int, int | None]:
         """Read, write and read back one register; returns the raw word before and after.
